@@ -2,8 +2,8 @@
 
 from openai import AsyncOpenAI
 
-from base import BaseLLMClient
-from schemas import ModelResponse
+from llm.clientes.base import BaseLLMClient
+from llm.schemas import ModelResponse, Uso
 
 
 def opciones(model_config):
@@ -16,10 +16,19 @@ def opciones(model_config):
     return extra
 
 
+def uso(usage):
+    if usage is None:
+        return None
+    return Uso(input_tokens=usage.prompt_tokens, output_tokens=usage.completion_tokens)
+
+
 class OpenAIClient(BaseLLMClient):
     def __init__(self, api_key: str, model: str):
         self.client = AsyncOpenAI(api_key=api_key)
         self.model = model
+
+    async def close(self):
+        await self.client.close()  # libera el pool de conexiones del SDK
 
     async def generate(self, messages, model_config):
         resp = await self.client.chat.completions.create(
@@ -28,7 +37,9 @@ class OpenAIClient(BaseLLMClient):
             **opciones(model_config),
         )
         return ModelResponse(
-            provider="openai", content=resp.choices[0].message.content or ""
+            provider="openai",
+            content=resp.choices[0].message.content or "",
+            uso=uso(resp.usage),
         )
 
     async def stream(self, messages, model_config):
@@ -36,8 +47,11 @@ class OpenAIClient(BaseLLMClient):
             model=self.model,
             messages=[m.model_dump() for m in messages],
             stream=True,
+            stream_options={"include_usage": True},  # el último chunk trae los tokens
             **opciones(model_config),
         )
         async for chunk in respuesta:
             if chunk.choices and chunk.choices[0].delta.content:
                 yield chunk.choices[0].delta.content
+            if chunk.usage:
+                yield uso(chunk.usage)

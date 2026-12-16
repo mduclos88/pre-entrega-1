@@ -2,8 +2,8 @@
 
 from anthropic import NOT_GIVEN, AsyncAnthropic
 
-from base import BaseLLMClient
-from schemas import ModelResponse
+from llm.clientes.base import BaseLLMClient
+from llm.schemas import ModelResponse, Uso
 
 
 def separar_system(messages):
@@ -13,10 +13,17 @@ def separar_system(messages):
     return system or NOT_GIVEN, resto
 
 
+def uso(usage):
+    return Uso(input_tokens=usage.input_tokens, output_tokens=usage.output_tokens)
+
+
 class AnthropicClient(BaseLLMClient):
     def __init__(self, api_key: str, model: str):
         self.client = AsyncAnthropic(api_key=api_key)
         self.model = model
+
+    async def close(self):
+        await self.client.close()  # libera el pool de conexiones del SDK
 
     async def generate(self, messages, model_config):
         system, resto = separar_system(messages)
@@ -27,7 +34,9 @@ class AnthropicClient(BaseLLMClient):
             messages=resto,
             max_tokens=model_config.max_tokens,
         )
-        return ModelResponse(provider="anthropic", content=resp.content[0].text)
+        return ModelResponse(
+            provider="anthropic", content=resp.content[0].text, uso=uso(resp.usage)
+        )
 
     async def stream(self, messages, model_config):
         system, resto = separar_system(messages)
@@ -39,3 +48,4 @@ class AnthropicClient(BaseLLMClient):
         ) as respuesta:
             async for pedazo in respuesta.text_stream:
                 yield pedazo
+            yield uso((await respuesta.get_final_message()).usage)

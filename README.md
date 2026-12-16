@@ -2,19 +2,35 @@
 
 Cliente asíncrono que habla con OpenAI o Anthropic a través de una misma interfaz. El proveedor se elige con una variable del `.env`, sin tocar el código.
 
-## Qué incluye
+## Estructura
 
-| Archivo | Qué hace |
-|---|---|
-| `schemas.py` | Modelos Pydantic: `ChatMessage` (role, content), `ModelConfig` (temperature de 0 a 2, `max_tokens` > 0) y `ModelResponse` |
-| `base.py` | Clase abstracta `BaseLLMClient` con `async def generate()` y `async def stream()` |
-| `cliente_openai.py` | `OpenAIClient`, usa `AsyncOpenAI` |
-| `cliente_anthropic.py` | `AnthropicClient`, usa `AsyncAnthropic` |
-| `cliente_mock.py` | `MockClient`, respuesta fija para probar sin API key |
-| `config.py` | Lee el `.env` con `pydantic-settings` |
-| `manager.py` | `AsyncLLMManager`: elige el cliente según `LLM_PROVIDER` y maneja los errores |
-| `main.py` | Pregunta "¿Qué es la entropía?" en modo normal y en streaming |
-| `tests/` | Tests sin internet ni keys |
+```
+pre-entrega-1/
+├── main.py                  # pregunta "¿Qué es la entropía?" en modo normal y en streaming
+├── llm/
+│   ├── config.py            # lee el .env con pydantic-settings
+│   ├── schemas.py           # ChatMessage, ModelConfig y ModelResponse (Pydantic)
+│   ├── manager.py           # AsyncLLMManager: elige el cliente y maneja los errores
+│   ├── prompts.py           # cargar_prompt(): lee un .txt de prompts/
+│   └── clientes/
+│       ├── base.py              # BaseLLMClient: generate() y stream() abstractos
+│       ├── cliente_openai.py    # OpenAIClient, usa AsyncOpenAI
+│       ├── cliente_anthropic.py # AnthropicClient, usa AsyncAnthropic
+│       └── cliente_mock.py      # MockClient, respuesta fija para probar sin API key
+├── logs/llm.log             # se crea al correr main.py (no se sube a git)
+├── prompts/                 # los prompts que se mandan, uno por archivo
+│   ├── profesor_fisica.txt  # mensaje system
+│   └── pregunta_entropia.txt
+└── tests/                   # tests sin internet ni keys
+```
+
+`ModelConfig` valida `temperature` entre 0 y 2 y `max_tokens` mayor que 0.
+
+Para cambiar lo que se le pregunta al modelo, editá los `.txt` de `prompts/`: no hace falta tocar código.
+
+## Conexiones
+
+`AsyncLLMManager` se usa con `async with`. Cada cliente crea un único `AsyncOpenAI` o `AsyncAnthropic`, y todas las llamadas (`generate()` y `stream()`) reusan su pool de conexiones HTTP. Al salir del `async with`, la conexión se cierra.
 
 ## Cómo correrlo
 
@@ -41,6 +57,25 @@ Corré `python main.py` desde esta carpeta: el `.env` se busca en la carpeta act
 | `ANTHROPIC_MODEL` | nombre del modelo | No (default `claude-haiku-5-5`) |
 
 Para cambiar de proveedor, editá `LLM_PROVIDER` y volvé a correr `main.py`.
+
+## Observabilidad
+
+Cada llamada de `AsyncLLMManager` queda registrada en el logger `llm`:
+
+| Dónde | Qué muestra |
+|---|---|
+| Consola (INFO) | Proveedor y modelo, ok o error, duración en ms, primer token (stream) y tokens consumidos |
+| `logs/llm.log` (DEBUG) | Lo mismo, más los mensajes enviados y el texto completo de la respuesta |
+
+Ejemplo de consola:
+
+```
+INFO generate openai/gpt-6-luna ok 2442 ms | tokens_in=31 tokens_out=107
+INFO stream openai/gpt-6-luna ok 1586 ms | primer_token=1099 ms | tokens_in=31 tokens_out=106
+ERROR generate anthropic/claude-haiku-5-5 error 290 ms | Error del proveedor: AuthenticationError
+```
+
+Los tokens salen de lo que informa cada proveedor (en streaming, OpenAI con `stream_options={"include_usage": True}` y Anthropic con `get_final_message()`). El cliente `mock` cuenta palabras como si fueran tokens.
 
 ## Manejo de errores
 
