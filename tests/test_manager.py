@@ -8,13 +8,14 @@ import httpx2 as httpx  # los SDK usan httpx2 para sus requests
 import openai
 from pydantic import ValidationError
 
-from base import BaseLLMClient
-from cliente_anthropic import AnthropicClient
-from cliente_mock import MockClient
-from cliente_openai import OpenAIClient
-from config import Settings
-from manager import AsyncLLMManager
-from schemas import ChatMessage, ModelConfig
+from llm.clientes.base import BaseLLMClient
+from llm.clientes.cliente_anthropic import AnthropicClient
+from llm.clientes.cliente_mock import MockClient
+from llm.clientes.cliente_openai import OpenAIClient
+from llm.config import Settings
+from llm.manager import AsyncLLMManager
+from llm.prompts import cargar_prompt
+from llm.schemas import ChatMessage, ModelConfig
 
 PEDIDO = httpx.Request("POST", "https://api.test")
 MENSAJES = [ChatMessage(role="user", content="¿Qué es la entropía?")]
@@ -95,7 +96,7 @@ class TestEleccionDeCliente(unittest.TestCase):
             AsyncLLMManager(config(llm_provider="gemini"))
 
 
-@patch("manager.asyncio.sleep", new_callable=AsyncMock)  # sin esperas reales
+@patch("llm.manager.asyncio.sleep", new_callable=AsyncMock)  # sin esperas reales
 class TestErrores(unittest.IsolatedAsyncioTestCase):
     def manager_con(self, cliente):
         m = AsyncLLMManager(config(llm_provider="mock"))
@@ -127,6 +128,65 @@ class TestErrores(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIsNone(resp.error)
         self.assertIn("entropía", resp.content)
+
+
+class TestObservabilidad(unittest.IsolatedAsyncioTestCase):
+    async def test_generate_loguea_tiempo_tokens_y_contenido(self):
+        m = AsyncLLMManager(config(llm_provider="mock"))
+        with self.assertLogs("llm", level="DEBUG") as logs:
+            resp = await m.generate(MENSAJES, ModelConfig())
+        salida = "\n".join(logs.output)
+        self.assertIsNotNone(resp.uso)
+        self.assertRegex(salida, r"generate mock/mock ok \d+ ms")
+        self.assertIn(f"tokens_in={resp.uso.input_tokens}", salida)
+        self.assertIn(f"tokens_out={resp.uso.output_tokens}", salida)
+        self.assertIn("¿Qué es la entropía?", salida)  # lo que se mandó
+        self.assertIn(resp.content, salida)  # lo que respondió
+
+    async def test_stream_solo_devuelve_texto_y_loguea_primer_token(self):
+        m = AsyncLLMManager(config(llm_provider="mock"))
+        with self.assertLogs("llm", level="INFO") as logs:
+            pedazos = [p async for p in m.stream(MENSAJES, ModelConfig())]
+        self.assertTrue(all(isinstance(p, str) for p in pedazos))
+        self.assertRegex(
+            "\n".join(logs.output),
+            r"stream mock/mock ok \d+ ms \| primer_token=\d+ ms \| tokens_in=\d+ tokens_out=\d+",
+        )
+
+    @patch("llm.manager.asyncio.sleep", new_callable=AsyncMock)
+    async def test_error_queda_logueado(self, _sleep):
+        m = AsyncLLMManager(config(llm_provider="mock"))
+        m.client = ClienteQueFalla(error_key_invalida())
+        with self.assertLogs("llm", level="ERROR") as logs:
+            await m.generate(MENSAJES, ModelConfig())
+        self.assertIn("AuthenticationError", "\n".join(logs.output))
+
+
+class TestPrompts(unittest.TestCase):
+    def test_carga_prompt_de_la_carpeta(self):
+        texto = cargar_prompt("pregunta_entropia")
+        self.assertIn("entropía", texto)
+        self.assertFalse(texto.endswith("\n"))
+
+    def test_prompt_inexistente(self):
+        with self.assertRaises(FileNotFoundError):
+            cargar_prompt("no_existe")
+
+
+class TestConexion(unittest.IsolatedAsyncioTestCase):
+    async def test_async_with_cierra_el_cliente_del_sdk(self):
+        for cfg in (
+            config(llm_provider="openai", openai_api_key="sk-test"),
+            config(llm_provider="anthropic", anthropic_api_key="sk-ant-test"),
+        ):
+            async with AsyncLLMManager(cfg) as m:
+                sdk = m.client.client  # un solo cliente del SDK por manager
+                self.assertFalse(sdk.is_closed())
+            self.assertTrue(sdk.is_closed())
+
+    async def test_mock_tambien_se_puede_cerrar(self):
+        async with AsyncLLMManager(config(llm_provider="mock")):
+            pass
 
 
 if __name__ == "__main__":

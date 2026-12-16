@@ -20,9 +20,17 @@ class ModelConfig(BaseModel):
     max_tokens: int = Field(default=300, gt=0)
 
 
+class Uso(BaseModel):
+    """Tokens consumidos en una llamada."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
 class ModelResponse(BaseModel):
     """Respuesta con el mismo formato venga de OpenAI, Anthropic o el mock."""
 
     provider: str
     content: str
     error: str | None = None  # si algo falló, el motivo; content queda vacío
+    uso: Uso | None = None
